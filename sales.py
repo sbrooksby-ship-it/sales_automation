@@ -90,22 +90,28 @@ def upload_transcript_to_drive(drive_service, file_name, text_content):
     print(f"Uploaded '{file_name}' to Drive. (ID: {uploaded_file.get('id')})", flush=True)
 
 
-def click_filter_pill_by_label(grid_frame, label_text):
-    """Clicks the filter button directly underneath a specific filter header (e.g., 'Campaign Name')."""
-    header = grid_frame.get_by_text(label_text, exact=True).first
-    header.wait_for(state="visible", timeout=10000)
-    # Navigate to the parent container holding the label and its button
-    filter_container = header.locator("xpath=..")
-    pill_btn = filter_container.locator("button").first
-    if not pill_btn.is_visible():
-        # Fallback if the label is wrapped one level deeper
-        pill_btn = header.locator("xpath=../..").locator("button").first
-    pill_btn.click()
+def click_filter_pill_by_label(grid_frame, label_text, fallback_index=None):
+    """Finds the Looker filter-token pill associated with a specific filter label."""
+    # Look for a filter wrapper that contains both the label text and a filter-token
+    pill = grid_frame.locator("div, section").filter(
+        has=grid_frame.get_by_text(label_text, exact=True)
+    ).get_by_test_id("filter-token").first
+
+    if pill.count() > 0 and pill.is_visible():
+        pill.click()
+        return
+
+    # Fallback to known filter-token index if wrapper structure differs
+    if fallback_index is not None:
+        token = grid_frame.get_by_test_id("filter-token").nth(fallback_index)
+        token.wait_for(state="visible", timeout=10000)
+        token.click()
+    else:
+        raise RuntimeError(f"Could not locate filter pill for '{label_text}'")
 
 
 def select_dropdown_values(grid_frame, page, values_list):
     """Opens the 'any value' dropdown inside a filter popover and checks each exact label."""
-    # Click the 'any value' input box inside the open filter popover to reveal the checklist
     any_val_input = grid_frame.get_by_placeholder("any value").first
     if any_val_input.is_visible():
         any_val_input.click()
@@ -184,9 +190,9 @@ def run_hourly_extraction():
             # --- APPLY CUSTOM FILTERS ---
             print("Applying custom filters...", flush=True)
 
-            # 1. Start Date Filter -> "Today"
+            # 1. Start Date Filter -> "Today" (index 0)
             print("Setting Start Date filter to 'Today'...", flush=True)
-            click_filter_pill_by_label(grid_frame, "Start Date")
+            click_filter_pill_by_label(grid_frame, "Start Date", fallback_index=0)
             page.wait_for_timeout(500)
             grid_frame.get_by_role('menuitem', name='Today').click()
             page.wait_for_timeout(500)
@@ -195,21 +201,21 @@ def run_hourly_extraction():
                 update_btn.click()
             page.wait_for_timeout(2000)
 
-            # 2. Campaign Name Filter -> Select exact Sales Campaigns
+            # 2. Campaign Name Filter -> Select exact Sales Campaigns (index 4)
             print(f"Filtering Campaign Name to: {SALES_CAMPAIGNS}...", flush=True)
-            click_filter_pill_by_label(grid_frame, "Campaign Name")
+            click_filter_pill_by_label(grid_frame, "Campaign Name", fallback_index=4)
             page.wait_for_timeout(800)
             select_dropdown_values(grid_frame, page, SALES_CAMPAIGNS)
 
-            # 3. Skill Name Filter -> Select exact Sales Skills
+            # 3. Skill Name Filter -> Select exact Sales Skills (index 5)
             print(f"Filtering Skill Name to: {SALES_SKILLS}...", flush=True)
-            click_filter_pill_by_label(grid_frame, "Skill Name")
+            click_filter_pill_by_label(grid_frame, "Skill Name", fallback_index=5)
             page.wait_for_timeout(800)
             select_dropdown_values(grid_frame, page, SALES_SKILLS)
 
-            # 4. Talk Time (sec) Filter -> >= 180 seconds
+            # 4. Talk Time (sec) Filter -> >= 180 seconds (index 9)
             print("Setting Talk Time (sec) filter to >= 180...", flush=True)
-            click_filter_pill_by_label(grid_frame, "Talk Time (sec)")
+            click_filter_pill_by_label(grid_frame, "Talk Time (sec)", fallback_index=9)
             page.wait_for_timeout(500)
             num_input = grid_frame.get_by_test_id('single-number')
             num_input.click()
@@ -220,10 +226,10 @@ def run_hourly_extraction():
                 update_btn.click()
             page.wait_for_timeout(2500)
 
-            # 5. Disposition Name Filter -> Exclude "drop"
+            # 5. Disposition Name Filter -> Exclude "drop" (index 8)
             print("Setting Disposition Name exclusion for 'drop'...", flush=True)
             try:
-                click_filter_pill_by_label(grid_frame, "Disposition Name")
+                click_filter_pill_by_label(grid_frame, "Disposition Name", fallback_index=8)
                 page.wait_for_timeout(500)
                 grid_frame.get_by_text("doesn't contain").first.click()
                 page.wait_for_timeout(500)
