@@ -90,41 +90,40 @@ def upload_transcript_to_drive(drive_service, file_name, text_content):
     print(f"Uploaded '{file_name}' to Drive. (ID: {uploaded_file.get('id')})", flush=True)
 
 
-def click_filter_pill_by_label(grid_frame, label_text, fallback_index=None):
-    """Finds the Looker filter-token pill associated with a specific filter label."""
-    # Look for a filter wrapper that contains both the label text and a filter-token
-    pill = grid_frame.locator("div, section").filter(
-        has=grid_frame.get_by_text(label_text, exact=True)
-    ).get_by_test_id("filter-token").first
-
-    if pill.count() > 0 and pill.is_visible():
-        pill.click()
-        return
-
-    # Fallback to known filter-token index if wrapper structure differs
-    if fallback_index is not None:
-        token = grid_frame.get_by_test_id("filter-token").nth(fallback_index)
-        token.wait_for(state="visible", timeout=10000)
-        token.click()
-    else:
-        raise RuntimeError(f"Could not locate filter pill for '{label_text}'")
+def open_filter_after_label(grid_frame, label_text):
+    """Clicks the very first <button> that appears in the DOM right after the given filter title."""
+    label = grid_frame.get_by_text(label_text, exact=True).first
+    label.wait_for(state="visible", timeout=15000)
+    btn = label.locator("xpath=following::button[1]")
+    btn.wait_for(state="visible", timeout=10000)
+    btn.click()
 
 
-def select_dropdown_values(grid_frame, page, values_list):
-    """Opens the 'any value' dropdown inside a filter popover and checks each exact label."""
+def select_checklist_items(grid_frame, page, items):
+    """Opens the 'any value' input inside Looker's filter popover and checks each exact option."""
     any_val_input = grid_frame.get_by_placeholder("any value").first
-    if any_val_input.is_visible():
-        any_val_input.click()
-        page.wait_for_timeout(600)
+    any_val_input.wait_for(state="visible", timeout=10000)
+    any_val_input.click()
+    page.wait_for_timeout(800)
 
-    for item in values_list:
-        option = grid_frame.get_by_text(item, exact=True).first
-        option.wait_for(state="visible", timeout=5000)
-        option.click(force=True)
+    for item in items:
+        # Click the text option inside the checklist popup
+        opt = grid_frame.get_by_text(item, exact=True).last
+        opt.scroll_into_view_if_needed()
+        opt.wait_for(state="visible", timeout=5000)
+        opt.click(force=True)
         page.wait_for_timeout(300)
 
     grid_frame.get_by_role("button", name="Done").click()
     page.wait_for_timeout(1000)
+
+
+def trigger_dashboard_update(grid_frame, page):
+    """Clicks Looker's Update / Reload button so the new filters refresh the table."""
+    update_btn = grid_frame.get_by_role("button", name=re.compile(r"^Update$|^Run$|^Reload$", re.I)).first
+    if update_btn.count() > 0 and update_btn.is_visible():
+        update_btn.click()
+        page.wait_for_timeout(4000)
 
 
 def run_hourly_extraction():
@@ -185,72 +184,94 @@ def run_hourly_extraction():
 
             print("Navigating to Transcripts tab...", flush=True)
             ai_frame.get_by_role("menuitem", name="Transcripts").click()
-            page.wait_for_timeout(5000)
+            page.wait_for_timeout(6000)
 
             # --- APPLY CUSTOM FILTERS ---
             print("Applying custom filters...", flush=True)
 
-            # 1. Start Date Filter -> "Today" (index 0)
+            # 1. Start Date Filter -> "Today" (Handles Last 30 Days, Last 7 Days, etc.)
             print("Setting Start Date filter to 'Today'...", flush=True)
-            click_filter_pill_by_label(grid_frame, "Start Date", fallback_index=0)
-            page.wait_for_timeout(500)
-            grid_frame.get_by_role('menuitem', name='Today').click()
-            page.wait_for_timeout(500)
-            update_btn = grid_frame.get_by_role('button', name='Update').first
-            if update_btn.is_visible():
-                update_btn.click()
-            page.wait_for_timeout(2000)
+            date_btn = grid_frame.get_by_role(
+                "button", name=re.compile(r"Last \d+ Days|Today|Yesterday|Start Date", re.I)
+            ).first
+            date_btn.wait_for(state="visible", timeout=15000)
+            date_btn.click()
+            page.wait_for_timeout(800)
 
-            # 2. Campaign Name Filter -> Select exact Sales Campaigns (index 4)
+            # Click 'Today' whether it's rendered as a menuitem, option, or plain text
+            today_item = grid_frame.get_by_role("menuitem", name="Today")
+            if today_item.count() > 0 and today_item.first.is_visible():
+                today_item.first.click()
+            else:
+                grid_frame.get_by_text("Today", exact=True).first.click()
+            page.wait_for_timeout(800)
+
+            # Close popover if a Done button is present
+            done_btn = grid_frame.get_by_role("button", name="Done")
+            if done_btn.count() > 0 and done_btn.first.is_visible():
+                done_btn.first.click()
+                page.wait_for_timeout(500)
+
+            # 2. Campaign Name Filter -> Exact Sales Campaigns
             print(f"Filtering Campaign Name to: {SALES_CAMPAIGNS}...", flush=True)
-            click_filter_pill_by_label(grid_frame, "Campaign Name", fallback_index=4)
+            open_filter_after_label(grid_frame, "Campaign Name")
             page.wait_for_timeout(800)
-            select_dropdown_values(grid_frame, page, SALES_CAMPAIGNS)
+            select_checklist_items(grid_frame, page, SALES_CAMPAIGNS)
 
-            # 3. Skill Name Filter -> Select exact Sales Skills (index 5)
+            # 3. Skill Name Filter -> Exact Sales Skills
             print(f"Filtering Skill Name to: {SALES_SKILLS}...", flush=True)
-            click_filter_pill_by_label(grid_frame, "Skill Name", fallback_index=5)
+            open_filter_after_label(grid_frame, "Skill Name")
             page.wait_for_timeout(800)
-            select_dropdown_values(grid_frame, page, SALES_SKILLS)
+            select_checklist_items(grid_frame, page, SALES_SKILLS)
 
-            # 4. Talk Time (sec) Filter -> >= 180 seconds (index 9)
+            # 4. Talk Time (sec) Filter -> >= 180 seconds
             print("Setting Talk Time (sec) filter to >= 180...", flush=True)
-            click_filter_pill_by_label(grid_frame, "Talk Time (sec)", fallback_index=9)
+            open_filter_after_label(grid_frame, "Talk Time (sec)")
             page.wait_for_timeout(500)
-            num_input = grid_frame.get_by_test_id('single-number')
+            num_input = grid_frame.get_by_test_id("single-number")
+            num_input.wait_for(state="visible", timeout=5000)
             num_input.click()
             num_input.fill("180")
             page.wait_for_timeout(500)
-            update_btn = grid_frame.get_by_role('button', name='Update').first
-            if update_btn.is_visible():
-                update_btn.click()
-            page.wait_for_timeout(2500)
+            done_btn = grid_frame.get_by_role("button", name="Done")
+            if done_btn.count() > 0 and done_btn.first.is_visible():
+                done_btn.first.click()
+            else:
+                page.keyboard.press("Escape")
+            page.wait_for_timeout(800)
 
-            # 5. Disposition Name Filter -> Exclude "drop" (index 8)
+            # 5. Disposition Name Filter -> Exclude "drop"
             print("Setting Disposition Name exclusion for 'drop'...", flush=True)
             try:
-                click_filter_pill_by_label(grid_frame, "Disposition Name", fallback_index=8)
-                page.wait_for_timeout(500)
+                open_filter_after_label(grid_frame, "Disposition Name")
+                page.wait_for_timeout(600)
+                # Switch condition dropdown ('is' / 'contains') to "doesn't contain"
+                cond_btn = grid_frame.get_by_text(re.compile(r"^is$|^contains$", re.I)).first
+                if cond_btn.count() > 0 and cond_btn.is_visible():
+                    cond_btn.click()
+                    page.wait_for_timeout(400)
                 grid_frame.get_by_text("doesn't contain").first.click()
                 page.wait_for_timeout(500)
 
                 search_box = grid_frame.get_by_placeholder("any value").first
                 if search_box.is_visible():
+                    search_box.click()
                     search_box.fill("drop")
-                    page.wait_for_timeout(500)
-                    first_checkbox = grid_frame.locator("svg, input[type='checkbox']").first
-                    if first_checkbox.is_visible():
+                    page.wait_for_timeout(600)
+                    first_checkbox = grid_frame.locator("input[type='checkbox']").first
+                    if first_checkbox.count() > 0 and first_checkbox.is_visible():
                         first_checkbox.click(force=True)
 
-                grid_frame.get_by_role('button', name='Done').click()
-                page.wait_for_timeout(500)
-
-                update_btn = grid_frame.get_by_role('button', name='Update').first
-                if update_btn.is_visible():
-                    update_btn.click()
-                page.wait_for_timeout(2500)
+                grid_frame.get_by_role("button", name="Done").click()
+                page.wait_for_timeout(800)
             except Exception as e_disp:
                 print(f"Disposition exclusion note: {e_disp}", flush=True)
+                page.keyboard.press("Escape")
+
+            # Click the blue Update / Reload button to refresh the Looker grid with all filters
+            print("Triggering dashboard update...", flush=True)
+            trigger_dashboard_update(grid_frame, page)
+            page.screenshot(path="filters_applied.png")
 
             print("All filters applied! Waiting for grid to settle...", flush=True)
             page.wait_for_timeout(6000)
