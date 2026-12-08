@@ -3,7 +3,6 @@ import pickle
 import re
 from datetime import datetime
 from google.auth.transport.requests import Request
-from google_auth_oauthlib.flow import InstalledAppFlow
 from googleapiclient.discovery import build
 from googleapiclient.http import MediaInMemoryUpload
 from playwright.sync_api import sync_playwright
@@ -16,6 +15,16 @@ FIVE9_PASS = os.environ.get("FIVE9_PASS")
 GOOGLE_FOLDER_ID = "10fCNy7z2nqxbIzGFwP7cRrYQm6PK--zp"
 CLIENT_SECRET_FILE = "client_secret.json"
 DRIVE_SCOPES = ["https://www.googleapis.com/auth/drive.file"]
+
+# EXACT names of the Sales campaigns/dispositions to select in Filter 2
+# Update these to match your exact Five9 UI dropdown labels
+SALES_FILTER_VALUES = [
+    "Inbound Sales",
+    "Outbound Sales",
+]
+
+# Keywords to exclude in Filter 4 (e.g., dropped calls or care calls)
+EXCLUDED_KEYWORDS = ["drop", "care"]
 
 
 def get_drive_service():
@@ -135,82 +144,84 @@ def run_hourly_extraction():
             ai_frame.get_by_role("menuitem", name="Transcripts").click()
             page.wait_for_timeout(5000)
 
-            # --- APPLY CUSTOM FILTERS ---
+            # --- APPLY CUSTOM FILTERS (FAIL-FAST SO UNFILTERED CALLS ARE NEVER SCRAPED) ---
             print("Applying custom filters...", flush=True)
 
             # 1. Date Filter ("Last 7 Days" -> "Today")
             print("Setting Date filter to 'Today'...", flush=True)
-            try:
-                date_btn = grid_frame.get_by_role('button', name=re.compile(r'Last 7 Days|Today|Start Date'))
-                if date_btn.is_visible():
-                    date_btn.click()
-                    page.wait_for_timeout(500)
-                    grid_frame.get_by_role('menuitem', name='Today').click()
-                    page.wait_for_timeout(500)
-                    update_btn = grid_frame.get_by_role('button', name='Update')
-                    if update_btn.is_visible():
-                        update_btn.click()
-                    page.wait_for_timeout(2000)
-            except Exception as e_date:
-                print(f"Date filter note: {e_date}", flush=True)
+            date_btn = grid_frame.get_by_role('button', name=re.compile(r'Last 7 Days|Today|Start Date')).first
+            date_btn.wait_for(state="visible", timeout=10000)
+            date_btn.click()
+            page.wait_for_timeout(500)
+            grid_frame.get_by_role('menuitem', name='Today').click()
+            page.wait_for_timeout(500)
+            update_btn = grid_frame.get_by_role('button', name='Update').first
+            if update_btn.is_visible():
+                update_btn.click()
+            page.wait_for_timeout(2000)
 
-            # 2. Disposition / Token Filter Setup
-            print("Setting up Disposition / Token filters...", flush=True)
-            try:
-                token_filter = grid_frame.get_by_test_id('filter-token').nth(3)
-                if token_filter.is_visible():
-                    token_filter.click()
-                    page.wait_for_timeout(1000)
-                    grid_frame.locator("svg, input[type='checkbox']").nth(0).click(force=True)
-                    grid_frame.locator("svg, input[type='checkbox']").nth(1).click(force=True)
-                    grid_frame.get_by_role('button', name='Done').click()
-                    page.wait_for_timeout(1000)
-            except Exception as e_f1:
-                print(f"Filter 1 note: {e_f1}", flush=True)
+            # 2. Sales Campaign / Disposition Filter (Explicit text match instead of .nth(0)/.nth(1))
+            print(f"Setting up Sales filters: {SALES_FILTER_VALUES}...", flush=True)
+            token_filter = grid_frame.get_by_test_id('filter-token').nth(3)
+            token_filter.wait_for(state="visible", timeout=10000)
+            token_filter.click()
+            page.wait_for_timeout(1000)
+
+            search_input = grid_frame.get_by_placeholder(re.compile(r"Search|any value", re.I)).first
+            for label in SALES_FILTER_VALUES:
+                if search_input.is_visible():
+                    search_input.fill(label)
+                    page.wait_for_timeout(500)
+
+                option = grid_frame.get_by_text(label, exact=True).first
+                option.wait_for(state="visible", timeout=5000)
+                option.click(force=True)
+                page.wait_for_timeout(300)
+
+            grid_frame.get_by_role('button', name='Done').click()
+            page.wait_for_timeout(1000)
 
             # 3. Talk Time Filter (Set >= 180 seconds)
             print("Setting Talk Time filter to >= 180 seconds...", flush=True)
-            try:
-                tt_btn = grid_frame.get_by_role('button', name=re.compile(r'is >=|Talk Time'))
-                if tt_btn.is_visible():
-                    tt_btn.click()
-                    page.wait_for_timeout(500)
-                    num_input = grid_frame.get_by_test_id('single-number')
-                    num_input.click()
-                    num_input.fill("180")
-                    page.wait_for_timeout(500)
-                    update_btn = grid_frame.get_by_role('button', name='Update')
-                    if update_btn.is_visible():
-                        update_btn.click()
-                    page.wait_for_timeout(3000)
-            except Exception as e_f2:
-                print(f"Talk time filter note: {e_f2}", flush=True)
+            tt_btn = grid_frame.get_by_role('button', name=re.compile(r'is >=|Talk Time')).first
+            tt_btn.wait_for(state="visible", timeout=10000)
+            tt_btn.click()
+            page.wait_for_timeout(500)
+            num_input = grid_frame.get_by_test_id('single-number')
+            num_input.click()
+            num_input.fill("180")
+            page.wait_for_timeout(500)
+            update_btn = grid_frame.get_by_role('button', name='Update').first
+            if update_btn.is_visible():
+                update_btn.click()
+            page.wait_for_timeout(3000)
 
-            # 4. Exclude Dispositions ("doesn't contain" filters)
-            print("Setting Exclusion filters...", flush=True)
-            try:
-                any_val_btn = grid_frame.get_by_role('button', name='is any value').nth(4)
-                if any_val_btn.is_visible():
-                    any_val_btn.click()
-                    page.wait_for_timeout(500)
-                    grid_frame.get_by_text("doesn't contain").first.click()
-                    page.wait_for_timeout(500)
+            # 4. Exclude Dispositions / Campaigns ("doesn't contain" filters for drop & care)
+            print(f"Setting Exclusion filters for: {EXCLUDED_KEYWORDS}...", flush=True)
+            any_val_btn = grid_frame.get_by_role('button', name='is any value').nth(4)
+            if any_val_btn.is_visible():
+                any_val_btn.click()
+                page.wait_for_timeout(500)
+                grid_frame.get_by_text("doesn't contain").first.click()
+                page.wait_for_timeout(500)
 
-                    search_box = grid_frame.get_by_placeholder("any value").first
-                    if search_box.is_visible():
-                        search_box.fill("drop")
+                search_box = grid_frame.get_by_placeholder("any value").first
+                if search_box.is_visible():
+                    for kw in EXCLUDED_KEYWORDS:
+                        search_box.fill(kw)
                         page.wait_for_timeout(500)
-                        grid_frame.locator("svg, input[type='checkbox']").first.click(force=True)
+                        first_checkbox = grid_frame.locator("svg, input[type='checkbox']").first
+                        if first_checkbox.is_visible():
+                            first_checkbox.click(force=True)
+                            page.wait_for_timeout(300)
 
-                    grid_frame.get_by_role('button', name='Done').click()
-                    page.wait_for_timeout(500)
+                grid_frame.get_by_role('button', name='Done').click()
+                page.wait_for_timeout(500)
 
-                    update_btn = grid_frame.get_by_role('button', name='Update')
-                    if update_btn.is_visible():
-                        update_btn.click()
-                    page.wait_for_timeout(3000)
-            except Exception as e_f3:
-                print(f"Exclusion filter note: {e_f3}", flush=True)
+                update_btn = grid_frame.get_by_role('button', name='Update').first
+                if update_btn.is_visible():
+                    update_btn.click()
+                page.wait_for_timeout(3000)
 
             print("Filters applied! Waiting for grid to settle...", flush=True)
             page.wait_for_timeout(6000)
@@ -302,9 +313,10 @@ def run_hourly_extraction():
             print(f"\nSUCCESS! Completed extraction. Processed {len(processed_call_ids)} total calls.", flush=True)
 
         except Exception as e:
-            print(f"Navigation error: {e}", flush=True)
+            print(f"Scraper aborted due to error: {e}", flush=True)
             if not page.is_closed():
                 page.screenshot(path="error_screenshot.png")
+            raise
 
         finally:
             browser.close()
