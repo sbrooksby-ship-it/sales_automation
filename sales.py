@@ -16,32 +16,18 @@ GOOGLE_FOLDER_ID = "10fCNy7z2nqxbIzGFwP7cRrYQm6PK--zp"
 CLIENT_SECRET_FILE = "client_secret.json"
 DRIVE_SCOPES = ["https://www.googleapis.com/auth/drive.file"]
 
-# Exact Looker checkbox IDs & names from your Playwright recording for Skill Name:
-# -569451958 = "Customer Sales"
-# -82805172  = "New Sales"
-TARGET_SKILL_IDS_AND_NAMES = [
-    ("-569451958", "Customer Sales"),
-    ("-82805172", "New Sales"),
+# Exact Skill Names to include (typed directly so it works even if 0 calls exist yet today)
+TARGET_SKILLS = [
+    "Customer Sales",
+    "New Sales",
 ]
 
-# Exact Looker checkbox IDs you selected to EXCLUDE in Disposition Name:
-EXCLUDED_DISPOSITION_IDS = [
-    "2085989673",
-    "898302833",
-    "-331799546",
-    "548446974",
-    "75779",
-    "-1670000171",
-    "-688236928",
-    "1917852010",
-    "-1500163132",
-]
-
-# Fallback keywords to exclude in Disposition Name if an ID isn't present that day
-EXCLUDED_DISPOSITION_TEXTS = [
+# Exact Disposition Names to exclude ("doesn't contain")
+EXCLUDED_DISPOSITIONS = [
     "1st Attempt - No Answer",
     "Call Muted",
     "Call Drop",
+    "LVM",
 ]
 
 
@@ -157,7 +143,7 @@ def run_hourly_extraction():
                 page.goto("https://admin.us.five9.net/ai-insights", wait_until="domcontentloaded")
                 page.wait_for_timeout(6000)
 
-            # --- DEFINE IFRAME HIERARCHY (Matches exact codegen chain) ---
+            # --- DEFINE IFRAME HIERARCHY ---
             ai_frame = page.locator('iframe[title="AI Insights"]').content_frame
             transcripts_frame = ai_frame.locator("#Transcripts").content_frame
             grid_frame = transcripts_frame.locator("iframe").content_frame
@@ -169,7 +155,7 @@ def run_hourly_extraction():
             # --- APPLY CUSTOM FILTERS ---
             print("Applying custom filters...", flush=True)
 
-            # 1. Start Date Filter ("Last 7 Days" / "Last 30 Days" -> "Today")
+            # 1. Start Date Filter -> "Today"
             print("Setting Start Date filter to 'Today'...", flush=True)
             date_btn = grid_frame.get_by_role(
                 "button", name=re.compile(r"Last \d+ Days|Today|Yesterday|Start Date", re.I)
@@ -180,51 +166,28 @@ def run_hourly_extraction():
             grid_frame.get_by_role("menuitem", name="Today").click()
             page.wait_for_timeout(1500)
 
-            # 2. Skill Name Filter (filter-token.nth(4) -> "Customer Sales" & "New Sales")
-            print("Selecting Skills: 'Customer Sales' and 'New Sales'...", flush=True)
+            # 2. Skill Name Filter (filter-token.nth(4)) -> Type & Enter each Skill directly
+            # Typing + pressing Enter works even if 0 calls have come in yet today!
+            print(f"Setting Skill Name filter to: {TARGET_SKILLS}...", flush=True)
             skill_token = grid_frame.get_by_test_id("filter-token").nth(4)
             skill_token.wait_for(state="visible", timeout=15000)
             skill_token.click()
-            page.wait_for_timeout(1000)
+            page.wait_for_timeout(800)
 
             skill_combo = grid_frame.get_by_role("combobox", name="any value")
             skill_combo.wait_for(state="visible", timeout=10000)
             skill_combo.click()
-            # Wait for Looker to finish loading the async dropdown options
-            grid_frame.locator(".FauxCheckbox-sc-1yuna8r-0, [role='option']").first.wait_for(
-                state="visible", timeout=10000
-            )
-            page.wait_for_timeout(800)
+            page.wait_for_timeout(500)
 
-            selected_skills = 0
-            for item_id, skill_name in TARGET_SKILL_IDS_AND_NAMES:
-                checkbox_svg = grid_frame.locator(f'[id="{item_id}"] svg').first
-                if checkbox_svg.count() > 0:
-                    checkbox_svg.scroll_into_view_if_needed()
-                    checkbox_svg.click(force=True)
-                    print(f"  Checked Skill: {skill_name} (id={item_id})", flush=True)
-                    selected_skills += 1
-                    page.wait_for_timeout(400)
-                else:
-                    # Fallback by exact text in case ID isn't rendered yet or needs filtering
-                    skill_combo.fill(skill_name)
-                    page.wait_for_timeout(800)
-                    fallback_box = grid_frame.locator(f'[id="{item_id}"] svg').first
-                    if fallback_box.count() > 0:
-                        fallback_box.click(force=True)
-                        print(f"  Checked Skill via search: {skill_name}", flush=True)
-                        selected_skills += 1
-                    else:
-                        print(f"  Note: '{skill_name}' has 0 calls so far today (not in active list).", flush=True)
-                    skill_combo.fill("")
-                    page.wait_for_timeout(500)
+            for skill_name in TARGET_SKILLS:
+                skill_combo.fill(skill_name)
+                page.wait_for_timeout(400)
+                page.keyboard.press("Enter")
+                page.wait_for_timeout(400)
+                print(f"  Added Skill token: {skill_name}", flush=True)
 
             grid_frame.get_by_role("button", name="Done").click()
             page.wait_for_timeout(1200)
-
-            if selected_skills == 0:
-                print("No 'Customer Sales' or 'New Sales' calls exist yet for Today. Exiting cleanly.", flush=True)
-                return
 
             # 3. Talk Time Filter (>= 180 seconds)
             print("Setting Talk Time filter to >= 180 seconds...", flush=True)
@@ -246,10 +209,9 @@ def run_hourly_extraction():
             except Exception as e_tt:
                 print(f"Talk Time filter note: {e_tt}", flush=True)
 
-            # 4. Disposition Name Filter -> Switch to "doesn't contain" and exclude unwanted dispositions
-            print("Setting Disposition Name exclusions ('doesn't contain')...", flush=True)
+            # 4. Disposition Name Filter -> Switch to "doesn't contain" & type exclusions
+            print(f"Setting Disposition Name exclusions ('doesn't contain'): {EXCLUDED_DISPOSITIONS}...", flush=True)
             try:
-                # Find the Disposition Name pill (either via its header or the remaining 'is any value' button)
                 disp_header = grid_frame.get_by_text("Disposition Name", exact=True).first
                 if disp_header.count() > 0 and disp_header.is_visible():
                     disp_header.locator("xpath=following::button[1]").click()
@@ -257,7 +219,7 @@ def run_hourly_extraction():
                     grid_frame.get_by_role("button", name="is any value").last.click()
                 page.wait_for_timeout(1000)
 
-                # Switch condition operator combobox ("contains" / "is") -> "doesn't contain"
+                # Switch condition operator combobox -> "doesn't contain"
                 op_combo = grid_frame.get_by_role("combobox").nth(1)
                 if op_combo.count() > 0 and op_combo.is_visible():
                     op_combo.click()
@@ -266,52 +228,25 @@ def run_hourly_extraction():
                     if dont_contain_opt.count() > 0 and dont_contain_opt.is_visible():
                         dont_contain_opt.click()
                         page.wait_for_timeout(600)
-                else:
-                    # Fallback if operator is first combobox
-                    dont_contain_text = grid_frame.get_by_text(re.compile(r"^contains$|^is$", re.I)).first
-                    if dont_contain_text.count() > 0 and dont_contain_text.is_visible():
-                        dont_contain_text.click()
-                        page.wait_for_timeout(500)
-                        grid_frame.get_by_text("doesn't contain", exact=True).first.click()
-                        page.wait_for_timeout(600)
 
-                # Open the 'any value' disposition checklist
                 disp_combo = grid_frame.get_by_role("combobox", name="any value")
                 disp_combo.wait_for(state="visible", timeout=10000)
                 disp_combo.click()
-                page.wait_for_timeout(1200)
+                page.wait_for_timeout(500)
 
-                # Check the first item if it matched your recording (.FauxCheckbox...first) plus all recorded IDs
-                checked_exclusions = 0
-                for disp_id in EXCLUDED_DISPOSITION_IDS:
-                    box = grid_frame.locator(f'[id="{disp_id}"] svg').first
-                    if box.count() > 0:
-                        box.scroll_into_view_if_needed()
-                        box.click(force=True)
-                        checked_exclusions += 1
-                        page.wait_for_timeout(250)
+                for disp_name in EXCLUDED_DISPOSITIONS:
+                    disp_combo.fill(disp_name)
+                    page.wait_for_timeout(350)
+                    page.keyboard.press("Enter")
+                    page.wait_for_timeout(350)
 
-                # Also check by text for any of the first exclusions (e.g. '1st Attempt - No Answer') if not caught by ID
-                for disp_text in EXCLUDED_DISPOSITION_TEXTS:
-                    row = grid_frame.locator("li, [role='option'], div").filter(
-                        has_text=re.compile(f"^{re.escape(disp_text)}$")
-                    ).locator("svg").first
-                    # Avoid double-toggling if already selected in token summary
-                    already_selected = grid_frame.get_by_text(f"{disp_text}Delete").count() > 0
-                    if not already_selected and row.count() > 0:
-                        row.scroll_into_view_if_needed()
-                        row.click(force=True)
-                        checked_exclusions += 1
-                        page.wait_for_timeout(250)
-
-                print(f"  Checked {checked_exclusions} excluded dispositions.", flush=True)
                 grid_frame.get_by_role("button", name="Done").click()
                 page.wait_for_timeout(1000)
             except Exception as e_disp:
                 print(f"Disposition exclusion note: {e_disp}", flush=True)
                 page.keyboard.press("Escape")
 
-            # 5. Click "Update" to refresh the table with all applied filters!
+            # 5. Click "Update" to refresh the table with all applied filters
             print("Clicking 'Update' to apply filters to the grid...", flush=True)
             update_btn = grid_frame.get_by_role("button", name="Update")
             update_btn.wait_for(state="visible", timeout=15000)
